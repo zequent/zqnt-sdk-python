@@ -88,3 +88,56 @@ class TestRedis:
 
     def test_off_adds_nothing_even_for_rediss(self):
         assert InternalTls.off().redis_kwargs("rediss://redis:6380") == {}
+
+
+class TestServing:
+    def test_the_switch_alone_serves_plaintext_only(self):
+        tls = InternalTls.from_env({"ZQNT_INTERNAL_TLS": "true"})
+        assert not tls.serves_tls
+        assert tls.advertised_endpoint("grpc://ai-adapter:50051") == "grpc://ai-adapter:50051"
+
+    def test_a_certificate_without_the_switch_serves_plaintext_only(self):
+        assert not InternalTls.from_env({"ZQNT_INTERNAL_TLS_CERT": "/pki/tls.crt"}).serves_tls
+
+    def test_the_server_settings(self):
+        tls = InternalTls.from_env(
+            {
+                "ZQNT_INTERNAL_TLS": "true",
+                "ZQNT_INTERNAL_TLS_CERT": "/pki/tls.crt",
+                "ZQNT_INTERNAL_TLS_PORT": "9443",
+                "ZQNT_INTERNAL_TLS_REQUIRE": "true",
+            }
+        )
+        assert tls.serves_tls
+        assert (tls.key_file, tls.port, tls.require) == ("/pki/tls.key", 9443, True)
+
+    def test_a_key_of_its_own(self):
+        tls = InternalTls.from_env({"ZQNT_INTERNAL_TLS_CERT": "/pki/tls.crt", "ZQNT_INTERNAL_TLS_KEY": "/keys/a.key"})
+        assert tls.key_file == "/keys/a.key"
+
+    def test_a_bad_port_names_the_variable(self):
+        with pytest.raises(ValueError, match="ZQNT_INTERNAL_TLS_PORT"):
+            InternalTls.from_env({"ZQNT_INTERNAL_TLS_PORT": "tls"})
+
+    @pytest.mark.parametrize(
+        ("endpoint", "advertised"),
+        [
+            ("grpc://ai-adapter:50051", "grpcs://ai-adapter:8443"),
+            ("ai-adapter:50051", "grpcs://ai-adapter:8443"),
+            ("ai-adapter", "grpcs://ai-adapter:8443"),
+            ("grpc://[fd00::1]:50051", "grpcs://[fd00::1]:8443"),
+        ],
+    )
+    def test_the_advertised_endpoint_is_the_tls_port(self, endpoint, advertised):
+        tls = InternalTls(enabled=True, cert_file="/pki/tls.crt", key_file="/pki/tls.key")
+        assert tls.advertised_endpoint(endpoint) == advertised
+
+    def test_require_without_a_certificate_fails_at_start(self):
+        with pytest.raises(ValueError, match="ZQNT_INTERNAL_TLS_CERT"):
+            InternalTls(enabled=True, require=True).check_server()
+
+    def test_a_missing_certificate_names_the_variable(self, tmp_path):
+        cert, _ = write_self_signed(tmp_path)
+        tls = InternalTls(enabled=True, ca_file=str(cert), cert_file=str(tmp_path / "nope.crt"), key_file=str(cert))
+        with pytest.raises(FileNotFoundError, match="ZQNT_INTERNAL_TLS_CERT"):
+            tls.check_server()
