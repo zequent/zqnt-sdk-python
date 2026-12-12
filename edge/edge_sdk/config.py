@@ -63,6 +63,12 @@ Environment variables (all optional, sensible defaults provided):
                               the CA and its host name (default: off, plaintext). The same CA verifies
                               an https ZQNT_PLATFORM_KEYS_URL and a rediss:// REDIS_URL.
     ZQNT_INTERNAL_TLS_CA      The CA certificate, PEM (default: /etc/zqnt/internal-tls/ca.crt)
+    ZQNT_INTERNAL_TLS_CERT    This adapter's certificate from the same CA; set, the platform's commands
+                              arrive over TLS on ZQNT_INTERNAL_TLS_PORT (default 8443), only from a
+                              caller with a client certificate of the CA, and EDGE_ENDPOINT is
+                              registered as grpcs://<host>:<that port>
+    ZQNT_INTERNAL_TLS_KEY     Its private key (default: tls.key next to the certificate)
+    ZQNT_INTERNAL_TLS_REQUIRE "true" closes the plaintext GRPC_PORT
 """
 
 from __future__ import annotations
