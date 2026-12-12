@@ -522,6 +522,9 @@ class EdgeServer:
                        The server then listens on the adapter socket only (not on host/port), writes
                        nothing to Redis and does not verify the platform's token for Unix socket peers
                        (see :mod:`edge_sdk.node`).
+        internal_tls:  Default: from the environment. With a certificate the server also listens
+                       over TLS on its port, requires the platform's client certificate and
+                       registers that endpoint (see :mod:`edge_sdk.internal_tls`).
 
     Example::
 
@@ -547,8 +550,10 @@ class EdgeServer:
         auth: EdgeAuthConfig | None = None,
         gateway: EdgeGatewayClient | None = None,
         node: EdgeNodeConfig | None = None,
+        internal_tls: InternalTls | None = None,
     ) -> None:
         self._adapter = adapter
+        self._tls = internal_tls if internal_tls is not None else InternalTls.from_env()
         self._node = node
         self._reporter = CapabilityReporter(adapter, gateway) if gateway is not None else None
         self._auth = auth if auth is not None else EdgeAuthConfig.from_env()
@@ -563,6 +568,8 @@ class EdgeServer:
         """Start the server and block until it is terminated."""
         if self._node is not None:
             warn_unverified_commands(self._node)
+        else:
+            self._tls.check_server()
         # Only the platform may command the device: every call must carry its service token, except
         # from the local Edge Node over the adapter socket.
         self._auth_interceptor = PlatformAuthServerInterceptor(self._auth, trust_unix_peers=self._node is not None)
@@ -594,8 +601,7 @@ class EdgeServer:
         if self._node is not None:
             listen_addr = f"unix:{bind_adapter_socket(self._server, self._node)}"
         else:
-            listen_addr = f"{self._host}:{self._port}"
-            self._server.add_insecure_port(listen_addr)
+            listen_addr = self._listen(self._server)
         await self._server.start()
         logger.info("EdgeServer listening on %s", listen_addr)
 
@@ -636,6 +642,19 @@ class EdgeServer:
         if self._auth_interceptor is not None:
             await asyncio.to_thread(self._auth_interceptor.close)
 
+    def _listen(self, server: grpc.aio.Server) -> str:
+        """The plaintext port unless TLS is required, the TLS port once there is a certificate."""
+        addresses = []
+        if not self._tls.require:
+            plaintext = f"{self._host}:{self._port}"
+            server.add_insecure_port(plaintext)
+            addresses.append(plaintext)
+        if self._tls.serves_tls:
+            tls = f"{self._host}:{self._tls.port}"
+            server.add_secure_port(tls, self._tls.server_credentials())
+            addresses.append(f"{tls} (TLS)")
+        return ", ".join(addresses)
+
     async def _register(self, *, online: bool) -> None:
         """
         Write (or update) the EdgeEndpointDTO in Redis under ``zqnt:edge-endpoints:{vendor}``,
@@ -656,9 +675,10 @@ class EdgeServer:
             )
             return
 
-        dto = EdgeEndpointDTO(endpoint=cfg.endpoint, online=online, asset_type=asset_type, asset_vendor=vendor)
+        endpoint = self._tls.advertised_endpoint(cfg.endpoint)
+        dto = EdgeEndpointDTO(endpoint=endpoint, online=online, asset_type=asset_type, asset_vendor=vendor)
         try:
-            redis_kwargs = InternalTls.from_env().redis_kwargs(cfg.redis_url)
+            redis_kwargs = self._tls.redis_kwargs(cfg.redis_url)
             async with aioredis.from_url(cfg.redis_url, decode_responses=True, **redis_kwargs) as r:
                 await r.set(EDGE_ENDPOINTS_KEY.format(vendor=vendor), dto.to_json())
         except Exception as exc:
@@ -669,7 +689,7 @@ class EdgeServer:
             logger.info(
                 "Edge endpoint registered [key=edge-endpoints:%s endpoint=%s type=%s]",
                 vendor,
-                cfg.endpoint,
+                endpoint,
                 cfg.asset_type.name,
             )
         else:
