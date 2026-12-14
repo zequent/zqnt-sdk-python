@@ -15,7 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 redis = [
-    "redis[asyncio]>=8.1.0",
+    "redis[asyncio]>=8.2.0",
 ]
 dev = [
     "pyright>=1.1.414",
@@ -23,7 +23,7 @@ dev = [
     "pytest-asyncio>=0.24.0",
     "fakeredis[aioredis]>=2.39.0",
     "ruff>=0.15.12",
-    "redis[asyncio]>=8.1.0",
+    "redis[asyncio]>=8.2.0",
 ]
 
 [tool.pytest.ini_options]
